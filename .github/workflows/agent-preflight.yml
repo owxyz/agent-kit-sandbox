@@ -27,6 +27,11 @@ on:
         type: string
         required: false
         default: ""
+      collector-dispatch:
+        description: Allow github-actions[bot] to start the fix loop from the default branch.
+        type: boolean
+        required: false
+        default: false
     outputs:
       allowed:
         description: '"true" only when every check passed.'
@@ -58,6 +63,7 @@ jobs:
           AGENT_MANUAL_ONLY: ${{ vars.AGENT_MANUAL_ONLY }}
           AGENT_BOT_LOGINS: ${{ vars.AGENT_BOT_LOGINS }}
           TARGET_PR: ${{ inputs.target-pr }}
+          COLLECTOR_DISPATCH: ${{ inputs.collector-dispatch }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           import datetime, json, os, re, sys, urllib.parse, urllib.request
@@ -122,6 +128,10 @@ jobs:
           def check_write_access(event_name, event, action, repo, actor, bot):
               if bot and action in LABEL_ACTIONS:
                   return  # Refused by the more specific bot_trigger rule next.
+              collector = ENV.get("COLLECTOR_DISPATCH", "").strip().lower() == "true"
+              if (collector and bot and event_name == "workflow_dispatch"
+                      and (actor or "").lower() == "github-actions[bot]"):
+                  return  # failure-collector on main may start agent-fix-loop
               if bot:
                   raise Refused("write_access", "bot actors cannot start an agent")
               if event_name != "workflow_dispatch" and action not in LABEL_ACTIONS:

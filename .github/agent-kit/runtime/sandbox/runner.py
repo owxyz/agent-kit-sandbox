@@ -317,6 +317,7 @@ def run_in_sandbox(args, allowlist, scope, github_token, task_dir, started, left
         model_key=read_secret(args.model_key_file),
         github_token=github_token, task_dir=task_dir,
         repo=args.repo, memory=args.memory, cpus=args.cpus, control_image=args.control_image,
+        allow_unpinned=args.allow_unpinned,
         upstream_ca_pem=read_secret(args.upstream_ca_file), task_scope=scope,
         mentions=args.allow_mention, link_hosts=args.link_host, agent=args.agent,
     )
@@ -371,6 +372,8 @@ def main(argv=None):
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--agent", required=True, help="Agent identity, set by the trusted caller")
     parser.add_argument("--image", required=True, help="Agent image pinned by digest")
+    parser.add_argument("--allow-unpinned", action="store_true",
+                        help="Allow a locally built image with no digest (fix-loop harness only)")
     parser.add_argument("--allowlist", required=True, help="Proxy allowlist JSON")
     parser.add_argument("--repo", help="owner/name the GitHub token is limited to")
     parser.add_argument("--issue", type=int, help="Triggering issue number (gateway task scope)")

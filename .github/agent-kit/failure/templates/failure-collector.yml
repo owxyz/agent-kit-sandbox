@@ -1,0 +1,124 @@
+# Failure collector and classifier (P3.1 evidence, P3.3 handoff events).
+#
+# Runs on workflow_run, which GitHub always reads from the default branch, so
+# a PR cannot change this file or the code it runs. It checks out main only,
+# never the PR head, and runs no PR code: PR output arrives as artifact bytes
+# and log text, parsed as data by failure/failurekit.
+#
+# The collect job's token is read-only. A second job, still on main's code,
+# dispatches agent-fix-loop only when the classification has an allowlisted
+# `route: fix-loop` record.
+#
+# Copy to .github/workflows/failure-collector.yml and list the CI workflows to
+# watch under `workflows:`.
+name: failure-collector
+
+on:
+  workflow_run:
+    workflows: [REPLACE_WITH_CI_WORKFLOW_NAMES]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: failure-collector-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      artifact: ${{ steps.names.outputs.artifact }}
+      pr: ${{ steps.names.outputs.pr }}
+      dispatch: ${{ steps.decision.outputs.dispatch }}
+    steps:
+      - name: Check out main's failure kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/agent-kit/failure
+            .github/agent-kit/advisory
+            .github/gates/tamper/rules.yml
+            .github/agent-kit/test-quality/config/quarantine.json
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Collect evidence
+        working-directory: .github/agent-kit/failure
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/failure"
+          python -m failurekit.cli collect --config config/failure-config.json \
+            --repo "$REPO" --run-id "$RUN_ID" --default-branch "$DEFAULT_BRANCH" \
+            --quarantine ../test-quality/config/quarantine.json \
+            --out "$RUNNER_TEMP/failure/evidence.json"
+
+      - name: Classify
+        working-directory: .github/agent-kit/failure
+        run: |
+          python -m failurekit.cli classify --config config/failure-config.json \
+            --evidence "$RUNNER_TEMP/failure/evidence.json" \
+            --rules-yml ../../../gates/tamper/rules.yml > "$RUNNER_TEMP/failure/classification.json"
+
+      - name: Decide whether the fix loop should run
+        id: decision
+        working-directory: .github/agent-kit/failure
+        run: |
+          python -m failurekit.cli dispatch-decision --config config/failure-config.json \
+            --classification "$RUNNER_TEMP/failure/classification.json" \
+            > "$RUNNER_TEMP/failure/dispatch.json"
+          python -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/failure/dispatch.json")); open(os.environ["GITHUB_OUTPUT"],"a").write("dispatch=%s\n" % ("true" if d["dispatch"] else "false"))'
+
+      - name: Record artifact and PR
+        id: names
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          echo "artifact=failure-classification-${RUN_ID}-${ATTEMPT}" >> "$GITHUB_OUTPUT"
+          python -c 'import json,os; e=json.load(open(os.environ["RUNNER_TEMP"]+"/failure/evidence.json")); open(os.environ["GITHUB_OUTPUT"],"a").write("pr=%s\n" % (e.get("pr_number") or ""))'
+
+      - name: Upload evidence and classification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failure-classification-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/failure/
+          retention-days: 30
+
+  dispatch-fix-loop:
+    needs: collect
+    if: needs.collect.outputs.dispatch == 'true' && needs.collect.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start the fix loop for this PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.collect.outputs.pr }}
+          ARTIFACT: ${{ needs.collect.outputs.artifact }}
+          COLLECTOR_RUN: ${{ github.run_id }}
+          FAILED_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::classification has no PR number"; exit 1; }
+          gh workflow run agent-fix-loop.yml --ref "${{ github.event.repository.default_branch }}" \
+            -f pr="$PR" -f artifact="$ARTIFACT" -f collector_run="$COLLECTOR_RUN" -f failed_run="$FAILED_RUN"

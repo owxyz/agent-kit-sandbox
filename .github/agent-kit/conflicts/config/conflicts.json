@@ -1,0 +1,60 @@
+{
+  "_comment": "conflicts/ settings. Values marked proposed in conflicts/README.md are starting points; change them through a reviewed PR.",
+  "version": 1,
+  "claims": {
+    "idle_days": 3,
+    "hotspot_days": 90,
+    "hotspot_min_commits": 10,
+    "hotspot_group_depth": 1
+  },
+  "size": {
+    "soft_limit_lines": 400
+  },
+  "churn": {
+    "blocking": ["unclaimed-file", "whitespace-only", "import-reorder", "rename"]
+  },
+  "identities": {
+    "_comment": "R1.8: every agent that commits or opens PRs on the pilot. owxyz-coding-agent[bot] would count by its [bot] suffix alone; Cursor's login and email don't end in [bot], so they must be listed. Claude Code on the web commits as the maintainer, so it can't be listed here; its agent: label and co-author trailer mark it instead.",
+    "agent_logins": ["owxyz-coding-agent[bot]", "cursoragent"],
+    "agent_emails": ["355238002+owxyz-coding-agent[bot]@users.noreply.github.com", "cursoragent@cursor.com"],
+    "agent_label_prefix": "agent:"
+  },
+  "labels": {
+    "agent_resolved": "agent-resolved-conflict",
+    "needs_human": "conflict:needs-human"
+  },
+  "paths": {
+    "generated": ["**/*.generated.*", "**/*_pb2.py", "**/*.pb.go", "**/generated/", "dist/", "build/"],
+    "lockfiles": ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
+                  "Pipfile.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock"],
+    "snapshots": ["**/__snapshots__/", "*.snap", "**/snapshots/"],
+    "protected": ["tests/", "test/", "**/tests/", "**/fixtures/", "conftest.py", "jest.config.*",
+                  "jest.setup.*", "pytest.ini", "tox.ini", "setup.cfg", ".coveragerc",
+                  ".github/workflows/", "AGENTS.md", "CLAUDE.md", ".mcp.json", ".claude/",
+                  ".eslintrc*", "ruff.toml", ".ruff.toml", "mypy.ini", ".github/CODEOWNERS", "CODEOWNERS"],
+    "high_risk_file": "review/high-risk-paths.json",
+    "high_risk_file_root": "repo",
+    "dependency_manifests": ["package.json", "pyproject.toml", "requirements.txt", "requirements-*.txt"],
+    "order_sensitive": ["**/migrations/", "**/middleware*", "**/plugins*", "settings.py", "**/settings/"],
+    "structured_data": ["*.json", "*.yaml", "*.yml"]
+  },
+  "policy": {
+    "recent_human_days": 14,
+    "max_redo_attempts": 1,
+    "order_sensitive_content": ["(?i)middleware", "INSTALLED_APPS", "(?i)plugins", "(?i)migrations",
+                                "dependencies\\s*=", "^\\s*[A-Z_][A-Z0-9_]*\\s*=\\s*-?\\d+\\s*,?\\s*$"],
+    "mergiraf": "mergiraf",
+    "regenerate": {
+      "package-lock.json": "npm install --package-lock-only --ignore-scripts",
+      "poetry.lock": "poetry lock --no-update",
+      "uv.lock": "uv lock"
+    },
+    "vulnerability_check": "python3 -I .github/agent-kit/conflicts/scripts/vuln_check.py",
+    "test_command": "python3 -m unittest discover -s tests -t .",
+    "test_files_command": "python3 -m unittest {modules}",
+    "coverage_command": null,
+    "node_coverage": true,
+    "test_file_patterns": ["tests/**/test_*.py", "tests/test_*.py", "**/*.test.js", "**/*.test.ts"],
+    "audit_sample_size": 10
+  }
+}

@@ -341,6 +341,9 @@ jobs:
   persist-ledger:
     needs: [preflight, run-agent, flag-on-issue]
     if: always() && needs.run-agent.result != 'skipped'
+    concurrency:
+      group: ${{ needs.preflight.outputs.concurrency-group }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: agent

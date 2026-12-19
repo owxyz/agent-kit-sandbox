@@ -1,0 +1,3 @@
+#!/bin/sh
+# P3.7 and P3.8: conflict policy and guardrails.
+exec python3 "$(dirname "$0")/../scripts/conflicts.py" "$@"
