@@ -181,15 +181,26 @@ jobs:
           scope=()
           [ -z "$IN_ISSUE" ] || scope+=(--issue "$IN_ISSUE")
           [ -z "$IN_PR" ] || scope+=(--pr "$IN_PR")
-          # The script runs in the container; its arguments are data, never spliced into it.
+          # G1.2: setup, then plan (write plan.json and stop), then the runner claims, then implement.
           # shellcheck disable=SC2016
-          script='set -e
+          setup='set -e
           git clone -q "https://github.com/$1" /workspace/repo
           cd /workspace/repo
           git config user.name "$7"
           git config user.email "$8"
-          if [ "$6" = new ]; then git switch -q -c "$2"; else git switch -q "$2"; fi
-          exec claude -p "$(cat /task/task.md)" --model "$3" --max-turns "$4" \
+          if [ "$6" = pr ]; then git switch -q "$2"; fi
+          '
+          # shellcheck disable=SC2016
+          plan='set -e
+          cd /workspace/repo
+          exec claude -p "Planning only. Read /task/task.md and /task/snapshot.md. Write /workspace/repo/plan.json as JSON with keys issue (the issue number), summary (one sentence) and paths (the repo-relative files or directories you will edit). Do not edit any other file. Do not commit or push. Then stop." \
+            --model "$3" --max-turns 15 \
+            --output-format stream-json --verbose --dangerously-skip-permissions --strict-mcp-config --mcp-config "$5"'
+          # shellcheck disable=SC2016
+          implement='set -e
+          cd /workspace/repo
+          exec claude -p "$(cat /task/task.md) Edit only the paths the runner claimed for this task. If you need another path, flag a human and stop." \
+            --model "$3" --max-turns "$4" \
             --output-format stream-json --verbose --dangerously-skip-permissions --strict-mcp-config --mcp-config "$5"'
           python3 "$KIT/sandbox/runner.py" --task-id "$TASK_ID" --agent "$AGENT_NAME" \
             --image "$AGENT_IMAGE" --allowlist "$RUNNER_TEMP/allowlist.json" \
@@ -197,7 +208,11 @@ jobs:
             --model-key-file "$RUNNER_TEMP/model-key" --github-token-file "$RUNNER_TEMP/gh-token" \
             --ledger "$RUNNER_TEMP/flag-ledger.jsonl" --artifacts-dir "$RUNNER_TEMP/task-records" \
             --memory 4g --cpus 2 --timeout 3000 \
-            -- sh -c "$script" agent "$GITHUB_REPOSITORY" "$BRANCH" "$AGENT_MODEL" "$MAX_TURNS" \
+            --claims --claims-store "git:https://github.com/${GITHUB_REPOSITORY}.git#agent-claims" \
+            --conflicts-dir .github/agent-kit/conflicts --claims-repo-dir "$GITHUB_WORKSPACE" \
+            --claim-base origin/main \
+            --setup-sh "$setup" --plan-sh "$plan" \
+            -- sh -c "$implement" agent "$GITHUB_REPOSITORY" "$BRANCH" "$AGENT_MODEL" "$MAX_TURNS" \
             "$(cat "$RUNNER_TEMP/task/mcp.json")" "$MODE" "$BOT_NAME" "$BOT_EMAIL"
           code=$?
           rm -f "$RUNNER_TEMP/model-key"

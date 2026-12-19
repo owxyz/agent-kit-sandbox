@@ -5,8 +5,19 @@ Each task gets its own internal network with no route out, its own proxy and
 gateway, and a container that is deleted afterwards. Nothing is reused between
 tasks.
 
-Exit codes: the agent's own, or 3 if the agent flagged a human (P2.8), or 2 if
-the sandbox could not be set up.
+Exit codes: the agent's own, or 3 if the agent flagged a human (P2.8) or the
+task ran out of time (the runner flags it), or 2 if the sandbox could not be
+set up. The summary's `outcome` says which: done, flagged, timed-out or failed.
+
+With --check-base, the runner also checks the agent's final head after it exits
+(LC-10, post_check.py) and puts the result in the summary and the task's ledger
+record as `local_check`. The agent then gets a writable /records folder, where
+make pre-push logs each of its runs (PREPUSH_RUN_LOG), and the record lists them.
+
+With --claims (G1.2), the same container stays up for two invocations: the agent
+writes plan.json and stops, the runner claims those paths with a token held
+outside the container, then a second invocation implements. A refused claim
+ends the task with a runner flag. The agent never holds the claims-store token.
 """
 import argparse
 import json
@@ -25,12 +36,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "escalation"))
 
 import gateway as gateway_module  # noqa: E402
 import flag_ledger  # noqa: E402
+import post_check  # noqa: E402
 import snapshot as snapshot_module  # noqa: E402
+import claims_run  # noqa: E402
 
 CONTROL_IMAGE = "runtime-control:dev"
 PROXY_PORT = 3128
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
 EXIT_FLAGGED = 3
 EXIT_SETUP = 2
+EXIT_TIMEOUT = 124
+# The summary keeps at most this many refused hosts, so a looping agent can't grow it.
+MAX_DENIED_HOSTS = 20
 TASK_ID = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 HARDENING = [
     "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--init",
@@ -61,7 +78,8 @@ class Sandbox:
                  repo=None, gateway_config=None, memory="4g", cpus="2", pids=512,
                  workspace_size="4g", control_image=CONTROL_IMAGE, allow_unpinned=False,
                  extra_env=None, upstream_ca_pem=None, task_scope=None,
-                 mentions=(), link_hosts=None, canaries=(), agent=None, task_dir=None):
+                 mentions=(), link_hosts=None, canaries=(), agent=None, task_dir=None, records_dir=None,
+                 conflicts_dir=None):
         if not TASK_ID.match(task_id):
             raise SandboxError("task id must match " + TASK_ID.pattern)
         if "@sha256:" not in image and not allow_unpinned:
@@ -94,6 +112,11 @@ class Sandbox:
         self.extra_env = extra_env or {}
         # Task files (task.md, snapshot.md), mounted read-only at /task (GA-13).
         self.task_dir = os.path.abspath(task_dir) if task_dir else None
+        # LC-10: a folder the agent can write, at /records, for make pre-push's log of its own runs.
+        self.records_dir = os.path.abspath(records_dir) if records_dir else None
+        # G1.2: conflicts scripts, read-only, so the runner can install the pre-push hook in the container.
+        self.conflicts_dir = os.path.abspath(conflicts_dir) if conflicts_dir else None
+        self.agent_running = False
         suffix = secrets_module.token_hex(4)
         stem = "agent-{}-{}".format(task_id, suffix)
         self.internal_network = stem + "-int"
@@ -102,6 +125,8 @@ class Sandbox:
         self.gateway_name = stem + "-gateway"
         self.agent_name = stem + "-agent"
         self._gateway_process = None
+        # Set when the runner, not the agent, ended the task (its exit code alone can't say).
+        self.timed_out = False
 
     def __enter__(self):
         try:
@@ -150,9 +175,14 @@ class Sandbox:
 
     def agent_env(self):
         proxy = "http://egress-proxy:{}".format(PROXY_PORT)
+        # Loopback stays inside the agent's own container, so it skips the proxy too. Otherwise a test
+        # that starts a server on 127.0.0.1 and calls it is sent to the egress proxy, which refuses
+        # loopback, and passes in CI but fails or stalls here: pilot run 46646440883 (2026-12-01) had
+        # 206 refused requests to 127.0.0.1 and timed out. The proxy still refuses loopback itself.
+        no_proxy = ",".join(("gateway",) + LOOPBACK)
         env = {
             "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy,
-            "NO_PROXY": "gateway", "no_proxy": "gateway",
+            "NO_PROXY": no_proxy, "no_proxy": no_proxy,
             "HOME": "/workspace/.home",
             "ANTHROPIC_BASE_URL": "http://gateway:8080",
             "ANTHROPIC_API_KEY": "held-by-gateway",
@@ -166,7 +196,12 @@ class Sandbox:
             "GIT_CONFIG_KEY_1": "credential.helper",
             "GIT_CONFIG_VALUE_1": "",
             "GIT_TERMINAL_PROMPT": "0",
+            # npm's update check calls registry.npmjs.org, which egress denies (GA-26 task 1).
+            "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+            "NO_UPDATE_NOTIFIER": "1",
         }
+        if self.records_dir:
+            env["PREPUSH_RUN_LOG"] = "/records/" + post_check.RUN_LOG
         env.update(self.extra_env)
         return env
 
@@ -185,11 +220,17 @@ class Sandbox:
         return self.agent_name
 
     def task_mount(self):
-        if not self.task_dir:
-            return []
-        if "," in self.task_dir or "=" in self.task_dir:
-            raise SandboxError("task dir path can't hold ',' or '=': " + self.task_dir)
-        return ["--mount", "type=bind,src={},dst=/task,readonly".format(self.task_dir)]
+        mounts = []
+        for folder in (self.task_dir, self.records_dir, self.conflicts_dir):
+            if folder and ("," in folder or "=" in folder):
+                raise SandboxError("a mounted folder's path can't hold ',' or '=': " + folder)
+        if self.task_dir:
+            mounts += ["--mount", "type=bind,src={},dst=/task,readonly".format(self.task_dir)]
+        if self.records_dir:
+            mounts += ["--mount", "type=bind,src={},dst=/records".format(self.records_dir)]
+        if self.conflicts_dir:
+            mounts += ["--mount", "type=bind,src={},dst=/opt/conflicts,readonly".format(self.conflicts_dir)]
+        return mounts
 
     def run_agent(self, command, timeout=3600):
         """Run the task to completion and return (exit code, combined output)."""
@@ -199,7 +240,32 @@ class Sandbox:
             return result.returncode, result.stdout + result.stderr
         except subprocess.TimeoutExpired:
             docker("rm", "-f", self.agent_name)
-            return 124, "task timed out after {}s".format(timeout)
+            self.timed_out = True
+            return EXIT_TIMEOUT, "task timed out after {}s".format(timeout)
+
+    def start_keepalive(self):
+        """Create and start the agent container with a long-lived PID so two invocations can share it."""
+        self.create_agent(["sleep", "infinity"])
+        must("start", self.agent_name)
+        self.agent_running = True
+        return self.agent_name
+
+    def exec_agent(self, command, timeout=3600):
+        """Run one command in the live agent container and return (exit code, combined output)."""
+        if not self.agent_running:
+            raise SandboxError("the agent container is not running")
+        try:
+            result = docker("exec", "-w", "/workspace", self.agent_name, *command, timeout=timeout)
+            return result.returncode, result.stdout + result.stderr
+        except subprocess.TimeoutExpired:
+            docker("rm", "-f", self.agent_name)
+            self.agent_running = False
+            self.timed_out = True
+            return EXIT_TIMEOUT, "task timed out after {}s".format(timeout)
+
+    def copy_from_agent(self, container_path, host_path):
+        result = docker("cp", "{}:{}".format(self.agent_name, container_path), host_path)
+        return result.returncode == 0
 
     def _events(self, name):
         events = []
@@ -248,6 +314,21 @@ class Sandbox:
                 denied[key] = denied.get(key, 0) + 1
         return errors, denied
 
+    def gateway_stripped(self):
+        """What the gateway removed from the agent's posts, summed by kind (mentions, urls...).
+
+        Only the gateway's own counters, never the removed text.
+        """
+        totals = {}
+        for event in self.gateway_events():
+            stripped = event.get("stripped")
+            if not isinstance(stripped, dict):
+                continue
+            for kind, number in stripped.items():
+                if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+                    totals[str(kind)] = totals.get(str(kind), 0) + number
+        return totals
+
     def denied_egress(self):
         return [e for e in self.proxy_events() if e.get("decision") == "deny"]
 
@@ -284,11 +365,17 @@ def run_task(args):
             raise SandboxError(str(exc))
     github_token = read_secret(args.github_token_file)
     task_dir = tempfile.mkdtemp(prefix="agent-task-")
+    records_dir = None
+    if args.check_base:
+        records_dir = tempfile.mkdtemp(prefix="agent-records-")
+        os.chmod(records_dir, 0o777)  # the agent's uid 1000 writes here; the runner reads one file back
     try:
         left_out = prepare_task_dir(task_dir, args, scope, github_token)
-        return run_in_sandbox(args, allowlist, scope, github_token, task_dir, started, left_out)
+        return run_in_sandbox(args, allowlist, scope, github_token, task_dir, started, left_out, records_dir)
     finally:
         shutil.rmtree(task_dir, ignore_errors=True)
+        if records_dir:
+            shutil.rmtree(records_dir, ignore_errors=True)
 
 
 def prepare_task_dir(task_dir, args, scope, github_token):
@@ -311,39 +398,205 @@ def prepare_task_dir(task_dir, args, scope, github_token):
     return left_out
 
 
-def run_in_sandbox(args, allowlist, scope, github_token, task_dir, started, left_out):
+def run_in_sandbox(args, allowlist, scope, github_token, task_dir, started, left_out, records_dir=None):
     sandbox = Sandbox(
         args.task_id, args.image, allowlist,
         model_key=read_secret(args.model_key_file),
-        github_token=github_token, task_dir=task_dir,
+        github_token=github_token, task_dir=task_dir, records_dir=records_dir,
         repo=args.repo, memory=args.memory, cpus=args.cpus, control_image=args.control_image,
         upstream_ca_pem=read_secret(args.upstream_ca_file), task_scope=scope,
         mentions=args.allow_mention, link_hosts=args.link_host, agent=args.agent,
+        conflicts_dir=getattr(args, "conflicts_dir", None) if getattr(args, "claims", False) is True else None,
     )
     with sandbox:
-        code, output = sandbox.run_agent(args.command, timeout=args.timeout)
-        flags = sandbox.flags()
+        if getattr(args, "claims", False) is True:
+            code, output, runner_flags = run_claimed(sandbox, args, github_token)
+        else:
+            code, output = sandbox.run_agent(args.command, timeout=args.timeout)
+            runner_flags = []
+        timed_out = sandbox.timed_out
+        # Only the runner may mark a flag as its own; the gateway takes any JSON object from the agent.
+        flags = [{key: value for key, value in flag.items() if key != "source"} if isinstance(flag, dict) else flag
+                 for flag in sandbox.flags()]
+        flags.extend(runner_flags)
         denied = sandbox.denied_egress()
         opened = sandbox.opened_pr()
         calls, usage = sandbox.model_usage()
         gateway_errors, gateway_denied = sandbox.gateway_problems()
+        stripped = sandbox.gateway_stripped()
         gateway_log, proxy_log = sandbox.gateway_events(), sandbox.proxy_events()
+    # LC-10: check the final head before the record is written, since the ledger can't change later.
+    local_check = None
+    if args.check_base:
+        try:
+            local_check = post_check.run_check(post_check.Options(
+                args.repo, args.branch, args.check_base, args.image, token=github_token, groups=args.check_groups,
+                timeout=args.check_timeout, deadline=args.check_deadline, replay=bool(args.base_branch),
+                memory=args.memory, cpus=args.cpus, tq_image=args.tq_image, node_modules=args.tq_node_modules,
+                lockfiles=args.deps_lockfiles, remote=args.check_remote), records_dir)
+        except Exception as exc:  # noqa: BLE001 - a broken check must never cost the task its record
+            local_check = {"result": "error", "reasons": ["the post-run check crashed: {}: {}".format(
+                type(exc).__name__, str(exc)[:200])]}
+    outcome = task_outcome(code, flags, timed_out)
+    if timed_out:
+        # Plan 6.1: a task that runs out of time ends with a flag, not a retry.
+        flags = flags + [timeout_flag(args.timeout)]
     final = EXIT_FLAGGED if flags else code
     if not args.artifacts_dir:
         sys.stdout.write(output)
     summary = {
         "task_id": args.task_id, "agent": args.agent, "repo": args.repo, "exit_code": final,
-        "issue": args.issue, "pr": args.pr if args.pr is not None else opened,
+        "outcome": outcome, "timed_out_after": args.timeout if timed_out else None,
+        "issue": args.issue, "pr": args.pr if args.pr is not None else opened, "base_branch": args.base_branch,
         "agent_exit_code": code, "flags": len(flags), "denied_egress": len(denied),
+        "denied_egress_hosts": count_hosts(denied), "gateway_stripped": stripped,
         "seconds": round(time.time() - started, 1), "usage": usage, "snapshot_left_out": left_out,
         "gateway_errors": gateway_errors, "gateway_denied": gateway_denied,
     }
+    if local_check is not None:
+        summary["local_check"] = local_check
     print("SANDBOX_RESULT " + json.dumps(summary, sort_keys=True))
     if args.artifacts_dir:
         write_artifacts(args.artifacts_dir, output, gateway_log, proxy_log, summary)
     if args.ledger:
         flag_ledger.append_task(args.ledger, summary, flags, model_calls=calls)
     return final
+
+
+def run_claimed(sandbox, args, github_token):
+    """G1.2 two-phase run. Returns (exit code, combined output, runner flags)."""
+    runner_flags = []
+    output_parts = []
+    deadline = time.time() + args.timeout
+
+    def left():
+        remain = int(deadline - time.time())
+        if remain <= 0:
+            sandbox.timed_out = True
+            return 0
+        return remain
+
+    sandbox.start_keepalive()
+    extra = args.command[3:] if args.command[:2] == ["sh", "-c"] else []
+    setup = ["sh", "-c", args.setup_sh] + extra if args.setup_sh else None
+    plan = ["sh", "-c", args.plan_sh] + extra if args.plan_sh else None
+    if not setup or not plan:
+        raise SandboxError("--claims needs --setup-sh and --plan-sh")
+    if not args.claims_store or not args.conflicts_dir or not args.branch or not args.repo:
+        raise SandboxError("--claims needs --claims-store, --conflicts-dir, --repo and --branch")
+    if not github_token:
+        raise SandboxError("--claims needs --github-token-file")
+
+    code, output = sandbox.exec_agent(setup, timeout=left() or 1)
+    output_parts.append(output)
+    if sandbox.timed_out or code != 0:
+        return code, "".join(output_parts), runner_flags
+
+    code, output = sandbox.exec_agent(plan, timeout=left() or 1)
+    output_parts.append(output)
+    if sandbox.timed_out:
+        return code, "".join(output_parts), runner_flags
+
+    plan_host = os.path.join(tempfile.mkdtemp(prefix="agent-plan-"), "plan.json")
+    try:
+        if not sandbox.copy_from_agent(claims_run.PLAN_CONTAINER_PATH, plan_host):
+            runner_flags.append(claims_run.missing_plan_flag())
+            return EXIT_FLAGGED, "".join(output_parts), runner_flags
+        with open(plan_host, "rb") as handle:
+            raw = handle.read()
+        issue = args.issue
+        if issue is None:
+            try:
+                issue = json.loads(raw.decode("utf-8")).get("issue")
+            except (UnicodeDecodeError, ValueError, AttributeError):
+                issue = None
+        if issue is None or not claims_run.ISSUE.match(str(issue)):
+            runner_flags.append(claims_run.claim_refused_flag("plan.json needs a positive issue number"))
+            return EXIT_FLAGGED, "".join(output_parts), runner_flags
+        try:
+            plan_obj = claims_run.parse_plan(raw, issue)
+        except claims_run.ClaimsError as exc:
+            runner_flags.append(claims_run.claim_refused_flag(str(exc)))
+            return EXIT_FLAGGED, "".join(output_parts), runner_flags
+        with open(plan_host, "w", encoding="utf-8") as handle:
+            json.dump(plan_obj, handle)
+
+        host = claims_run.HostClaims(
+            args.conflicts_dir, args.claims_store, args.repo,
+            args.claims_repo_dir or os.getcwd(), github_token, args.agent,
+            config=args.claims_config,
+        )
+        existing = None
+        if args.pr is not None:
+            existing = host.find_claim(issue=issue, pr=args.pr)
+        if existing:
+            extra = host.extra_paths(plan_obj, existing)
+            if extra:
+                runner_flags.append(claims_run.extend_flag(extra))
+                return EXIT_FLAGGED, "".join(output_parts), runner_flags
+            touch_code, touch_out = host.touch(issue)
+            if touch_code != 0:
+                runner_flags.append(claims_run.claim_refused_flag(touch_out))
+                return EXIT_FLAGGED, "".join(output_parts), runner_flags
+        else:
+            claim_code, claim_out = host.claim(issue, plan_host, args.branch)
+            if claim_code != 0:
+                runner_flags.append(claims_run.claim_refused_flag(claim_out))
+                return EXIT_FLAGGED, "".join(output_parts), runner_flags
+            base = args.claim_base or "origin/main"
+            checkout = sandbox.exec_agent(
+                ["git", "-C", "/workspace/repo", "checkout", "-q", "-B", args.branch, base],
+                timeout=left() or 1)
+            if checkout[0] != 0:
+                runner_flags.append(claims_run.claim_refused_flag("could not check out the work branch"))
+                return EXIT_FLAGGED, "".join(output_parts), runner_flags
+            hook = sandbox.exec_agent(
+                ["python3", "/opt/conflicts/scripts/agent_steps.py", "install-hook",
+                 "--repo-dir", "/workspace/repo", "--base", base],
+                timeout=left() or 1)
+            if hook[0] != 0:
+                runner_flags.append(claims_run.claim_refused_flag("could not install the pre-push hook"))
+                return EXIT_FLAGGED, "".join(output_parts), runner_flags
+
+        code, output = sandbox.exec_agent(args.command, timeout=left() or 1)
+        output_parts.append(output)
+        opened = sandbox.opened_pr()
+        pr = args.pr if args.pr is not None else opened
+        if pr is not None:
+            host.attach(issue, pr)
+            host.touch(issue)
+        return code, "".join(output_parts), runner_flags
+    finally:
+        shutil.rmtree(os.path.dirname(plan_host), ignore_errors=True)
+
+
+def task_outcome(code, flags, timed_out):
+    """One word for how the task ended, for the job summary and later readers."""
+    if timed_out:
+        return "timed-out"
+    if flags:
+        return "flagged"
+    return "done" if code == 0 else "failed"
+
+
+def timeout_flag(seconds):
+    """The runner's own flag for a task it stopped. `source` keeps it apart from agent flags."""
+    minutes = max(1, int(round(seconds / 60.0)))
+    return {
+        "kind": "timed-out", "source": "runner",
+        "summary": "The task ran out of time after {} minutes, and the runner stopped it.".format(minutes),
+        "detail": "Nothing was retried. Re-dispatch with a narrower note or a smaller task, or take it over.",
+    }
+
+
+def count_hosts(denied):
+    """Refused egress by host, most refused first, at most MAX_DENIED_HOSTS hosts."""
+    counts = {}
+    for event in denied:
+        host = str(event.get("host") or "?")[:100]
+        counts[host] = counts.get(host, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return dict(ranked[:MAX_DENIED_HOSTS])
 
 
 def write_artifacts(folder, output, gateway_log, proxy_log, summary):
@@ -376,6 +629,9 @@ def main(argv=None):
     parser.add_argument("--issue", type=int, help="Triggering issue number (gateway task scope)")
     parser.add_argument("--pr", type=int, help="The agent's own PR, on a re-dispatch (gateway task scope)")
     parser.add_argument("--branch", help="The one branch the task may push and open its PR from (GA-18)")
+    parser.add_argument("--base-branch",
+                        help="P1.2 replay: the frozen agent/replay-base/ branch the PR opens into. Only recorded, in "
+                             "the summary and ledger, so metrics can leave the run's cost out even if it opens no PR")
     parser.add_argument("--artifacts-dir",
                         help="Write the session, gateway and proxy logs and the summary here instead of "
                              "printing the session (GA-20); the session log there is unredacted")
@@ -394,12 +650,45 @@ def main(argv=None):
     parser.add_argument("--memory", default="4g")
     parser.add_argument("--cpus", default="2")
     parser.add_argument("--timeout", type=int, default=3600)
+    claims = parser.add_argument_group("work claims (G1.2)")
+    claims.add_argument("--claims", action="store_true",
+                        help="Two-phase run: plan, claim on the host, then implement")
+    claims.add_argument("--claims-store", help="git:<remote>#agent-claims, written only by this runner")
+    claims.add_argument("--conflicts-dir", help="conflicts/ folder on the host, mounted read-only at /opt/conflicts")
+    claims.add_argument("--claims-repo-dir", help="Host checkout used for claim hotspot history (default: cwd)")
+    claims.add_argument("--claims-config", help="conflicts config JSON (default: conflicts-dir/config/conflicts.json)")
+    claims.add_argument("--claim-base", default="origin/main",
+                        help="Base the work branch is cut from after a successful claim")
+    claims.add_argument("--setup-sh", help="Shell script run in the container before planning")
+    claims.add_argument("--plan-sh", help="Shell script that writes plan.json and stops")
+    check = parser.add_argument_group("post-run check (LC-10)")
+    check.add_argument("--check-base", help="Check the final head of --branch against this branch after the agent "
+                                            "exits, and record the result; also gives the agent /records")
+    check.add_argument("--check-groups", default=post_check.DEFAULT_GROUPS,
+                       help="make ci groups the check runs in a fresh container (default %(default)s)")
+    check.add_argument("--check-timeout", type=int, default=post_check.DEFAULT_TIMEOUT,
+                       help="most seconds the check may take (default %(default)s)")
+    check.add_argument("--check-deadline", type=int,
+                       help="epoch seconds the check must end by, such as the job's own limit")
+    check.add_argument("--tq-image", help="test-quality runner image on this host; without it test-quality is "
+                                          "left to CI")
+    check.add_argument("--tq-node-modules", default=post_check.NODE_MODULES,
+                       help="node_modules in --image that the test-quality gate mounts (default %(default)s)")
+    check.add_argument("--deps-lockfiles", default=post_check.LOCKFILES,
+                       help="sha256sum list in --image of the lockfiles it was built from (default %(default)s)")
+    check.add_argument("--check-remote", help=argparse.SUPPRESS)  # tests: a local repo instead of github.com
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command to run")
     args = parser.parse_args(argv)
     if args.command[:1] == ["--"]:
         args.command = args.command[1:]
     if not args.command:
         parser.error("give the command to run after --")
+    if args.check_base and not (args.branch and args.repo):
+        parser.error("--check-base needs --branch and --repo")
+    if args.claims and not (args.claims_store and args.conflicts_dir and args.setup_sh and args.plan_sh
+                            and args.branch and args.repo and args.github_token_file):
+        parser.error("--claims needs --claims-store, --conflicts-dir, --setup-sh, --plan-sh, "
+                     "--repo, --branch and --github-token-file")
     try:
         return run_task(args)
     except (SandboxError, OSError, ValueError) as exc:

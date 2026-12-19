@@ -1,0 +1,97 @@
+# Checks `work-claims` (P3.6) on agent PRs: every changed file is claimed by this
+# PR, the PR is under the soft size limit, and it has no incidental churn.
+#
+# Template: install at .github/workflows/work-claims.yml with conflicts/ at
+# .github/agent-kit/conflicts/ on the default branch. Not installed anywhere yet.
+#
+# pull_request_target on purpose: the scripts come from the base branch, so a PR
+# cannot edit its own check. The PR head is fetched as git data only; nothing
+# from the PR runs. The token is read-only.
+name: work-claims
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+# One run per PR at a time; a newer event cancels the older run, so an older result can't
+# finish last and become the check's latest conclusion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  work-claims:
+    name: work-claims
+    # Always runs, so the required check reports success on human PRs instead of being
+    # skipped (P2.9 treats a skipped required check as blocking). Only agent PRs are checked.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      # The claims store: a JSON file on a dedicated ref in this repo. Only the agent
+      # runtime's App may push to it (ruleset), so this read-only job can't change it.
+      CLAIMS_STORE: git:${{ github.server_url }}/${{ github.repository }}.git#agent-claims
+      PR: ${{ github.event.pull_request.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # The head branch, only for a PR from this repo. It lets the first run, which fires before
+      # the runtime can attach the claim to the PR number, find the claim made for the branch.
+      # A fork's branch name means nothing here, so it's left empty.
+      HEAD_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || '' }}
+      REFACTOR_ONLY: ${{ contains(github.event.pull_request.labels.*.name, 'refactor-only') }}
+      # Agent PRs: bot author or an agent: label (same rule as limits/).
+      IS_AGENT_PR: >-
+        ${{ github.event.pull_request.user.type == 'Bot' ||
+            contains(join(github.event.pull_request.labels.*.name, ','), 'agent:') }}
+    steps:
+      - name: Not an agent PR
+        if: env.IS_AGENT_PR != 'true'
+        run: echo "Not an agent PR; work claims apply to agent PRs only."
+
+      - name: Check out base-branch scripts and history
+        if: env.IS_AGENT_PR == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read-only git credentials for this job
+        if: env.IS_AGENT_PR == 'true'
+        # persist-credentials is off, so a private repo needs this for the PR fetch and for
+        # the claims store ref. The helper reads the job's read-only token from the
+        # environment; nothing is written into the checkout.
+        run: |
+          git config --global credential.helper \
+            '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f'
+
+      - name: Fetch the PR head as data
+        if: env.IS_AGENT_PR == 'true'
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+
+      - name: Every changed file is claimed by this PR
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          branch=()
+          if [ -n "$HEAD_BRANCH" ]; then branch=(--branch "$HEAD_BRANCH"); fi
+          git diff --name-only -z "$(git merge-base "$BASE_SHA" "$HEAD_SHA")" "$HEAD_SHA" \
+            | xargs -0 python3 .github/agent-kit/conflicts/scripts/claims.py \
+                check --repo "$GITHUB_REPOSITORY" --pr "$PR" "${branch[@]}" --paths
+
+      - name: Soft size limit (generated files excluded)
+        if: env.IS_AGENT_PR == 'true'
+        run: python3 .github/agent-kit/conflicts/scripts/claims.py size --base "$BASE_SHA" --head "$HEAD_SHA"
+
+      - name: No incidental churn
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          extra=""
+          if [ "$REFACTOR_ONLY" = "true" ]; then extra="--refactor-only"; fi
+          if [ -n "$HEAD_BRANCH" ]; then extra="$extra --branch $HEAD_BRANCH"; fi
+          python3 .github/agent-kit/conflicts/scripts/claims.py churn --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --repo "$GITHUB_REPOSITORY" --pr "$PR" $extra
