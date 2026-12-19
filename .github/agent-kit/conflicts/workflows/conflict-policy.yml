@@ -1,0 +1,87 @@
+# Check `conflict-policy` (P3.7) on agent PRs that conflict with the base branch: routes
+# each conflicted file through the policy's rules, in order, with mergiraf installed for
+# the syntax-aware merge. Reports the routes; fails when any file goes to a human.
+#
+# Template: install at .github/workflows/conflict-policy.yml with conflicts/ at
+# .github/agent-kit/conflicts/ on the default branch. Not installed anywhere yet.
+#
+# Base-branch scripts read the PR's git data. Nothing from the PR is executed; mergiraf
+# only parses the conflicting files. The resolution checks that DO run PR code
+# (verify-lines, both-sides, redo-check) belong in the agent runtime's sandbox, not here.
+name: conflict-policy
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled]
+
+# One run per PR at a time; a newer event cancels the older run, so an older result can't
+# finish last and become the check's latest conclusion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  conflict-policy:
+    name: conflict-policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      IS_AGENT_PR: >-
+        ${{ github.event.pull_request.user.type == 'Bot' ||
+            contains(join(github.event.pull_request.labels.*.name, ','), 'agent:') }}
+    steps:
+      - name: Not an agent PR
+        if: env.IS_AGENT_PR != 'true'
+        run: echo "Not an agent PR; the conflict policy applies to agent PRs only."
+
+      - name: Check out base-branch scripts and history
+        if: env.IS_AGENT_PR == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the PR head and latest base as data
+        if: env.IS_AGENT_PR == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          auth() { git -c credential.helper= \
+            -c credential.helper='!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f' "$@"; }
+          auth fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head" \
+            "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
+      - name: Install mergiraf (pinned)
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          sh .github/agent-kit/conflicts/scripts/install_mergiraf.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Route conflicts through the policy
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          set +e
+          python3 .github/agent-kit/conflicts/scripts/conflicts.py classify \
+            --main "origin/${BASE_REF}" --head pr/head > classify.json
+          code=$?
+          set -e
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open("classify.json"))
+          if "error" in d:
+              print("**conflict-policy could not decide:** %s" % d["error"])
+          else:
+              print("**Route: %s** (mergiraf installed: %s)\n" % (d["route"], d["mergiraf"]))
+              print("| File | Rule | Route | Why |\n| --- | --- | --- | --- |")
+              for f in d["files"]:
+                  print("| `%s` | %s | %s | %s |" % (f["path"], f["rule"], f["route"], f["why"].replace("|", "\\|")))
+          PY
+          cat classify.json
+          exit $code

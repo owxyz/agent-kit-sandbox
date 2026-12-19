@@ -1,0 +1,423 @@
+{
+  "version": 1,
+  "source": "review/config/risk-tiers.json",
+  "generated_by": "python3 -m risktier.cli render",
+  "semantics": "CODEOWNERS/gitignore-style globs; see review/risktier/globs.py. A path matching any pattern is high risk.",
+  "categories": [
+    "auth",
+    "ci_config",
+    "infrastructure",
+    "migrations",
+    "payments"
+  ],
+  "patterns": [
+    {
+      "pattern": "**/auth/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/authn/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/authz/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/authentication/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/authorization/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/oauth/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/oidc/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/saml/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/sso/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/permissions/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/rbac/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/acl/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/auth.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/*_auth.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/auth_*.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/*-auth.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/login.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/session.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/sessions/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/passwords/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/password.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/tokens/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/jwt.*",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/crypto/",
+      "category": "auth"
+    },
+    {
+      "pattern": "**/payments/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/payment/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/billing/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/checkout/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/invoices/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/invoicing/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/subscriptions/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/stripe/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/paypal/",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/payment.*",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/payments.*",
+      "category": "payments"
+    },
+    {
+      "pattern": "**/billing.*",
+      "category": "payments"
+    },
+    {
+      "pattern": "infra/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "infrastructure/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "terraform/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/*.tf",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/*.tfvars",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/*.hcl",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "pulumi/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "cdk/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "k8s/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "kubernetes/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "helm/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "charts/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "deploy/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "deployment/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "ansible/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "ops/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/Dockerfile",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/Dockerfile.*",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/*.dockerfile",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/docker-compose*.yml",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/docker-compose*.yaml",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/serverless.yml",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/cloudformation/",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": "**/nginx.conf",
+      "category": "infrastructure"
+    },
+    {
+      "pattern": ".github/workflows/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/actions/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/agent-kit/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/agent-tools/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/agents/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/CODEOWNERS",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "CODEOWNERS",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "docs/CODEOWNERS",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/dependabot.yml",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "renovate.json",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/renovate.json",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".gitlab-ci.yml",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".circleci/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".buildkite/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "Jenkinsfile",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "azure-pipelines.yml",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".pre-commit-config.yaml",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".gitattributes",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.gitattributes",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/AGENTS.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/AGENTS.override.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/AGENT.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/CLAUDE.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/CLAUDE.local.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/GEMINI.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.cursorrules",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/copilot-instructions.md",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/instructions/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": ".github/prompts/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.mcp.json",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.claude/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.cursor/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.codex/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/.gemini/",
+      "category": "ci_config"
+    },
+    {
+      "pattern": "**/migrations/",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/migrate/",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/alembic/",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/flyway/",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/liquibase/",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/db/schema.rb",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/schema.prisma",
+      "category": "migrations"
+    },
+    {
+      "pattern": "**/structure.sql",
+      "category": "migrations"
+    }
+  ]
+}

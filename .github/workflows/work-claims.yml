@@ -1,0 +1,120 @@
+# Checks `work-claims` (P3.6) on agent PRs: every changed file is claimed by this
+# PR, the PR is under the soft size limit, and it has no incidental churn.
+#
+# Template: install at .github/workflows/work-claims.yml with conflicts/ at
+# .github/agent-kit/conflicts/ on the default branch.
+#
+# pull_request_target on purpose: the scripts come from the base branch, so a PR
+# cannot edit its own check. The PR's files and diff arrive through the API as
+# data; nothing from the PR is checked out or run (PRT001). The token is read-only.
+name: work-claims
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+# One run per PR at a time; a newer event cancels the older run, so an older result can't
+# finish last and become the check's latest conclusion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  work-claims:
+    name: work-claims
+    # Always runs, so the required check reports success on human PRs instead of being
+    # skipped (P2.9 treats a skipped required check as blocking). Only agent PRs are checked.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      # The claims store: a JSON file on a dedicated ref in this repo. Only the agent
+      # runtime's App may push to it (ruleset), so this read-only job can't change it.
+      CLAIMS_STORE: git:${{ github.server_url }}/${{ github.repository }}.git#agent-claims
+      PR: ${{ github.event.pull_request.number }}
+      # The head branch, only for a PR from this repo. It lets the first run, which fires before
+      # the runtime can attach the claim to the PR number, find the claim made for the branch.
+      # A fork's branch name means nothing here, so it's left empty.
+      HEAD_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || '' }}
+      REFACTOR_ONLY: ${{ contains(github.event.pull_request.labels.*.name, 'refactor-only') }}
+      # Agent PRs: bot author or an agent: label (same rule as limits/).
+      IS_AGENT_PR: >-
+        ${{ github.event.pull_request.user.type == 'Bot' ||
+            contains(join(github.event.pull_request.labels.*.name, ','), 'agent:') }}
+    steps:
+      - name: Not an agent PR
+        if: env.IS_AGENT_PR != 'true'
+        run: echo "Not an agent PR; work claims apply to agent PRs only."
+
+      - name: Check out base-branch scripts
+        if: env.IS_AGENT_PR == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Read-only git credentials for the claims store
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          git config --global credential.helper \
+            '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f'
+
+      - name: Read the PR files as data
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" > "$RUNNER_TEMP/pr-files.json"
+
+      - name: Every changed file is claimed by this PR
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pr-files.json" "$RUNNER_TEMP/pr-paths.txt" <<'PY'
+          import json, sys
+          files = json.load(open(sys.argv[1]))
+          paths = [f["filename"] for f in files]
+          if not paths:
+              raise SystemExit("the PR lists no files")
+          open(sys.argv[2], "w").write("\n".join(paths) + "\n")
+          PY
+          branch=()
+          if [ -n "$HEAD_BRANCH" ]; then branch=(--branch "$HEAD_BRANCH"); fi
+          # claims check takes paths as arguments; the file list came from the API as data.
+          mapfile -t paths < "$RUNNER_TEMP/pr-paths.txt"
+          python3 .github/agent-kit/conflicts/scripts/claims.py \
+            check --repo "$GITHUB_REPOSITORY" --pr "$PR" "${branch[@]}" --paths "${paths[@]}"
+
+      - name: Soft size limit and incidental churn
+        if: env.IS_AGENT_PR == 'true'
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pr-files.json" <<'PY'
+          import json, os, sys
+          files = json.load(open(sys.argv[1]))
+          generated_suffixes = (".generated.", "_pb2.py", ".pb.go")
+          lock_names = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
+                        "Pipfile.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock"}
+          total = 0
+          whitespace_only = []
+          for item in files:
+              path = item["filename"]
+              base = os.path.basename(path)
+              generated = base in lock_names or path.endswith(generated_suffixes) or "/generated/" in path
+              lines = int(item.get("additions") or 0) + int(item.get("deletions") or 0)
+              if not generated:
+                  total += lines
+              patch = item.get("patch") or ""
+              changed = [line[1:] for line in patch.splitlines() if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+              if changed and all(not line.strip() for line in changed) and os.environ.get("REFACTOR_ONLY") != "true":
+                  whitespace_only.append(path)
+          print("size", total)
+          if total > 400:
+              raise SystemExit("PR is over the soft size limit of 400 lines: %d" % total)
+          if whitespace_only:
+              raise SystemExit("whitespace-only churn: " + ", ".join(whitespace_only))
+          PY
