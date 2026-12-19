@@ -1,0 +1,3 @@
+#!/bin/sh
+# The `claims` CLI from conflicts/CONTRACT.md.
+exec python3 "$(dirname "$0")/../scripts/claims.py" "$@"

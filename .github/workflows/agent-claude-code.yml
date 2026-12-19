@@ -181,15 +181,26 @@ jobs:
           scope=()
           [ -z "$IN_ISSUE" ] || scope+=(--issue "$IN_ISSUE")
           [ -z "$IN_PR" ] || scope+=(--pr "$IN_PR")
-          # The script runs in the container; its arguments are data, never spliced into it.
+          # G1.2: setup, then plan (write plan.json and stop), then the runner claims, then implement.
           # shellcheck disable=SC2016
-          script='set -e
+          setup='set -e
           git clone -q "https://github.com/$1" /workspace/repo
           cd /workspace/repo
           git config user.name "$7"
           git config user.email "$8"
-          if [ "$6" = new ]; then git switch -q -c "$2"; else git switch -q "$2"; fi
-          exec claude -p "$(cat /task/task.md)" --model "$3" --max-turns "$4" \
+          if [ "$6" = pr ]; then git switch -q "$2"; fi
+          '
+          # shellcheck disable=SC2016
+          plan='set -e
+          cd /workspace/repo
+          exec claude -p "Planning only. Read /task/task.md and /task/snapshot.md. Write /workspace/repo/plan.json as JSON with keys issue (the issue number), summary (one sentence) and paths (the repo-relative files or directories you will edit). Do not edit any other file. Do not commit or push. Then stop." \
+            --model "$3" --max-turns 15 \
+            --output-format stream-json --verbose --dangerously-skip-permissions --strict-mcp-config --mcp-config "$5"'
+          # shellcheck disable=SC2016
+          implement='set -e
+          cd /workspace/repo
+          exec claude -p "$(cat /task/task.md) Edit only the paths the runner claimed for this task. If you need another path, flag a human and stop." \
+            --model "$3" --max-turns "$4" \
             --output-format stream-json --verbose --dangerously-skip-permissions --strict-mcp-config --mcp-config "$5"'
           python3 "$KIT/sandbox/runner.py" --task-id "$TASK_ID" --agent "$AGENT_NAME" \
             --image "$AGENT_IMAGE" --allowlist "$RUNNER_TEMP/allowlist.json" \
@@ -197,7 +208,11 @@ jobs:
             --model-key-file "$RUNNER_TEMP/model-key" --github-token-file "$RUNNER_TEMP/gh-token" \
             --ledger "$RUNNER_TEMP/flag-ledger.jsonl" --artifacts-dir "$RUNNER_TEMP/task-records" \
             --memory 4g --cpus 2 --timeout 3000 \
-            -- sh -c "$script" agent "$GITHUB_REPOSITORY" "$BRANCH" "$AGENT_MODEL" "$MAX_TURNS" \
+            --claims --claims-store "git:https://github.com/${GITHUB_REPOSITORY}.git#agent-claims" \
+            --conflicts-dir .github/agent-kit/conflicts --claims-repo-dir "$GITHUB_WORKSPACE" \
+            --claim-base origin/main \
+            --setup-sh "$setup" --plan-sh "$plan" \
+            -- sh -c "$implement" agent "$GITHUB_REPOSITORY" "$BRANCH" "$AGENT_MODEL" "$MAX_TURNS" \
             "$(cat "$RUNNER_TEMP/task/mcp.json")" "$MODE" "$BOT_NAME" "$BOT_EMAIL"
           code=$?
           rm -f "$RUNNER_TEMP/model-key"
@@ -337,3 +352,57 @@ jobs:
           set -euo pipefail
           [[ "$ISSUE" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::no issue to post the flag on"; exit 1; }
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/flag/flag.md"
+
+  persist-ledger:
+    needs: [preflight, run-agent, flag-on-issue]
+    if: always() && needs.run-agent.result != 'skipped'
+    concurrency:
+      group: ${{ needs.preflight.outputs.concurrency-group }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: agent
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the ledger stores from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/agent-kit/runtime/escalation
+
+      - name: Fetch the task records
+        id: records
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: task-records-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/records
+
+      - name: Append durable ledgers to the gate audit repo
+        env:
+          AUDIT_REPO_TOKEN: ${{ secrets.AUDIT_REPO_TOKEN }}
+          GATE_AUDIT_REPO: owxyz/gate-audit
+        run: |
+          set -euo pipefail
+          store=.github/agent-kit/runtime/escalation
+          for file in "$RUNNER_TEMP"/records/flag-ledger.jsonl "$RUNNER_TEMP"/records/*/flag-ledger.jsonl; do
+            if [ -f "$file" ]; then
+              python3 -I "$store/ledger_store.py" append --audit-repo "$GATE_AUDIT_REPO" --ledger "$file"
+            fi
+          done
+          for file in "$RUNNER_TEMP"/records/fix-loop-state.json "$RUNNER_TEMP"/records/*/fix-loop-state.json; do
+            if [ -f "$file" ]; then
+              repo=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repo"])' "$file")
+              pr=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pr"])' "$file")
+              python3 -I "$store/durable_ledgers.py" save-state --store fix-loop --audit-repo "$GATE_AUDIT_REPO" \
+                --repo "$repo" --pr "$pr" --state "$file"
+            fi
+          done
+          for file in "$RUNNER_TEMP"/records/conflicts-audit.jsonl "$RUNNER_TEMP"/records/*/conflicts-audit.jsonl; do
+            if [ -f "$file" ]; then
+              python3 -I "$store/durable_ledgers.py" append-audit --store conflicts --audit-repo "$GATE_AUDIT_REPO" \
+                --log "$file"
+            fi
+          done

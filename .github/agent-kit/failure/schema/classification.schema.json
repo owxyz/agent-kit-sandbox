@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "failure/schema/classification.schema.json",
+  "title": "P3.1 classification record, one per failed job",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "job",
+    "failure_type",
+    "route",
+    "retry_budget",
+    "goes_to",
+    "signals",
+    "diagnosis_hint"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "job": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "failure_type": {
+      "enum": [
+        "gate-violation",
+        "stale-base",
+        "broken-main",
+        "misconfigured-secret",
+        "known-flaky-test",
+        "infrastructure",
+        "lint-format",
+        "static-analysis",
+        "missing-dependency-declaration",
+        "type-compile",
+        "unit-test-changed-code",
+        "test-quality-gate",
+        "test-outside-diff",
+        "integration-e2e-snapshot",
+        "dependency-resolution",
+        "environment-config",
+        "security-scan",
+        "unclassified"
+      ]
+    },
+    "route": {
+      "enum": [
+        "ask-author-update",
+        "fix-loop",
+        "handoff",
+        "handoff-with-patch",
+        "human-only",
+        "investigate-then-handoff",
+        "rebase-rerun",
+        "report-stop",
+        "rerun-once",
+        "retry-backoff",
+        "suggested-patch"
+      ]
+    },
+    "retry_budget": {
+      "type": "object",
+      "required": [
+        "kind",
+        "max",
+        "used",
+        "counts_toward_pr_cap",
+        "shared_pr_cap"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "none",
+            "rebase",
+            "rerun",
+            "retry",
+            "fix-attempts",
+            "attempt",
+            "investigation"
+          ]
+        },
+        "max": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "counts_toward_pr_cap": {
+          "type": "boolean"
+        },
+        "shared_pr_cap": {
+          "type": "boolean"
+        }
+      }
+    },
+    "goes_to": {
+      "enum": [
+        "agent",
+        "code-owner",
+        "code-owner-or-pr-author",
+        "fix-loop",
+        "flake-tracker",
+        "gate-owner",
+        "main-owner",
+        "platform-team",
+        "pr-author",
+        "security-owner"
+      ]
+    },
+    "signals": {
+      "type": "object",
+      "required": [
+        "row",
+        "job_kind",
+        "failing_step",
+        "tool",
+        "exit_code",
+        "conclusion",
+        "main_fails",
+        "error_signature",
+        "locations",
+        "unrecognized_codes"
+      ],
+      "properties": {
+        "row": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18
+        },
+        "job_kind": {
+          "type": "string"
+        },
+        "failing_step": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "conclusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "main_fails": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "error_signature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unrecognized_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fixing_stopped_by": {
+          "enum": [
+            "gate-violation",
+            "workflow-changed-by-pr"
+          ]
+        }
+      }
+    },
+    "diagnosis_hint": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "use": {
+          "const": "hint-only"
+        }
+      }
+    }
+  }
+}
