@@ -1,0 +1,327 @@
+{
+  "version": 1,
+  "_comment": "Copy to failure-config.json and keep it on main: the classifier and fix loop read it from the base branch, never from the PR.",
+  "gate_checks": [
+    "tamper-check",
+    "check-integrity",
+    "required-checks-verified"
+  ],
+  "job_kinds": {
+    "_comment": "Job name (exact, from main's workflow) to kind. Kinds: lint, format, static-analysis, typecheck, compile, build, unit-test, integration-test, e2e-test, test-quality, security-scan, dependency-install, gate. A job not listed here falls back to the P1.7 tool name for lint, format and typecheck only; anything else is unknown and ends up unclassified.",
+    "lint": "lint",
+    "format": "format",
+    "typecheck": "typecheck",
+    "build": "build",
+    "unit-tests": "unit-test",
+    "integration-tests": "integration-test",
+    "e2e": "e2e-test",
+    "test-quality": "test-quality",
+    "codeql": "security-scan",
+    "dependency-review": "security-scan",
+    "static-analysis": "static-analysis",
+    "tamper-check": "gate",
+    "check-integrity": "gate",
+    "required-checks-verified": "gate"
+  },
+  "step_kinds": {
+    "_comment": "For jobs mapped to \"multi\" (or not mapped): the failing step's name, as in main's workflow, decides the kind. Glob patterns. Never \"gate\": gates are identified by job or check name.",
+    "Lint": "lint",
+    "Run eslint": "lint",
+    "Run ruff": "lint",
+    "Check formatting": "format",
+    "Typecheck": "typecheck",
+    "Run mypy": "typecheck",
+    "Run tsc": "typecheck",
+    "Pytest": "unit-test",
+    "Run pytest": "unit-test",
+    "Run jest": "unit-test",
+    "Run vitest": "unit-test"
+  },
+  "custom_static_rule_prefixes": [
+    "REPLACE_WITH_CUSTOM_QUALITY_GATE_RULE_PREFIX/"
+  ],
+  "fix_loop": {
+    "allowlist": [
+      "lint-format",
+      "static-analysis",
+      "type-compile",
+      "unit-test-changed-code",
+      "test-quality-gate"
+    ],
+    "unit_tests_fixable_p22_test_edit_rules_blocking": false,
+    "tamper_rules_path": ".github/agent-kit/gates/tamper/rules.yml",
+    "pr_attempt_cap": 3,
+    "per_failure_attempt_cap": 2,
+    "cost_budget_usd": 5.0,
+    "claims_command": [
+      ".github/agent-kit/conflicts/bin/claims"
+    ]
+  },
+  "workflow_paths": [
+    ".github/workflows/",
+    ".github/actions/"
+  ],
+  "toolchain_paths": [
+    "**/.tool-versions",
+    "**/.python-version",
+    "**/.nvmrc",
+    "**/.node-version",
+    "**/Dockerfile",
+    "**/rust-toolchain.toml",
+    "**/go.mod"
+  ],
+  "test_file_patterns": [
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*_test.go",
+    "**/*.test.*",
+    "**/*.spec.*"
+  ],
+  "collector": {
+    "_comment": "Read by failurekit/collector.py, from main. Report specs say where each job's machine-readable output lives: an artifact of the same run, a file inside it, and the step that writes it. A report is believed only if that step is the one the Jobs API says failed. `source` is `pr-job` (written where PR code runs: may route to a person, never to the fix loop) or `trusted-harness` (a job like gates/integrity's trusted-results that runs main's harness and config and deletes PR-supplied reports first). Only trusted-harness reports can make lint, static-analysis, type-compile or unit-test failures fixable.",
+    "reports": {
+      "lint": [
+        {
+          "format": "eslint-json",
+          "artifact": "failure-reports-lint",
+          "file": "eslint.json",
+          "step": "Run eslint",
+          "source": "pr-job"
+        },
+        {
+          "format": "ruff-json",
+          "artifact": "failure-reports-lint",
+          "file": "ruff.json",
+          "step": "Run ruff",
+          "source": "pr-job"
+        }
+      ],
+      "format": [
+        {
+          "format": "file-list",
+          "artifact": "failure-reports-format",
+          "file": "prettier.txt",
+          "step": "Check formatting",
+          "source": "pr-job"
+        }
+      ],
+      "typecheck": [
+        {
+          "format": "mypy-json",
+          "artifact": "failure-reports-typecheck",
+          "file": "mypy.jsonl",
+          "step": "Run mypy",
+          "source": "pr-job"
+        },
+        {
+          "format": "tsc-text",
+          "artifact": "failure-reports-typecheck",
+          "file": "tsc.txt",
+          "step": "Run tsc",
+          "source": "pr-job"
+        }
+      ],
+      "build": [
+        {
+          "format": "tsc-text",
+          "artifact": "failure-reports-build",
+          "file": "tsc.txt",
+          "step": "Build",
+          "source": "pr-job"
+        },
+        {
+          "format": "npm-json",
+          "artifact": "failure-reports-build",
+          "file": "npm.json",
+          "step": "Install dependencies",
+          "source": "pr-job"
+        },
+        {
+          "format": "pip-result",
+          "artifact": "failure-reports-build",
+          "file": "pip-result.json",
+          "step": "Install Python dependencies",
+          "source": "pr-job"
+        }
+      ],
+      "unit-tests": [
+        {
+          "format": "junit-xml",
+          "artifact": "failure-reports-unit-tests",
+          "file": "junit.xml",
+          "step": "Run pytest",
+          "source": "pr-job"
+        },
+        {
+          "format": "jest-json",
+          "artifact": "failure-reports-unit-tests",
+          "file": "jest.json",
+          "step": "Run jest",
+          "source": "pr-job"
+        },
+        {
+          "format": "vitest-json",
+          "artifact": "failure-reports-unit-tests",
+          "file": "vitest.json",
+          "step": "Run vitest",
+          "source": "pr-job"
+        }
+      ],
+      "integration-tests": [
+        {
+          "format": "pytest-json",
+          "artifact": "failure-reports-integration-tests",
+          "file": "pytest.json",
+          "step": "Run integration tests",
+          "source": "pr-job"
+        }
+      ],
+      "static-analysis": [
+        {
+          "format": "sarif",
+          "artifact": "failure-reports-static-analysis",
+          "file": "results.sarif",
+          "step": "Run semgrep",
+          "tool": "Semgrep OSS",
+          "source": "pr-job"
+        }
+      ],
+      "codeql": [
+        {
+          "format": "sarif",
+          "artifact": "failure-reports-codeql",
+          "file": "results.sarif",
+          "step": "Perform CodeQL Analysis",
+          "tool": "CodeQL",
+          "source": "pr-job"
+        }
+      ]
+    },
+    "gate_app_ids": {
+      "tamper-check": 15368,
+      "check-integrity": 15368,
+      "required-checks-verified": 15368
+    },
+    "agent_logins": [
+      "REPLACE_WITH_AGENT_BOT_LOGIN[bot]"
+    ],
+    "handoff_bot_login": "REPLACE_WITH_FAILURE_BOT_LOGIN[bot]",
+    "agent_trigger_patterns": [
+      "@REPLACE_WITH_AGENT_BOT_LOGIN\\b",
+      "^/agent\\b"
+    ],
+    "infra_steps": {
+      "Set up job": "network-error",
+      "Initialize containers": "image-pull-error",
+      "Run actions/checkout@*": "git-transient"
+    },
+    "env_steps": {
+      "Log in to the registry": "registry-auth-failed",
+      "Configure cloud credentials": "cloud-auth-failed",
+      "Check required variables": "missing-env-var",
+      "Set up Python": "missing-tool",
+      "Set up Node": "missing-tool"
+    },
+    "job_timeout_minutes": {
+      "default": 360,
+      "_comment": "Mirror each job's timeout-minutes. GitHub ends a timed-out job as cancelled; without the right limit here it looks like a manual cancel and is skipped."
+    },
+    "workspace_roots": [],
+    "max_report_bytes": 5242880,
+    "registry": {
+      "_comment": "Row 9 lookups. Use the internal registry mirror, not public registries: a positive answer leads to a suggested patch adding that package. Empty URLs mean no lookups, so missing modules go to a person.",
+      "npm_url": "",
+      "pypi_url": "",
+      "python_module_map": {
+        "yaml": "PyYAML",
+        "PIL": "Pillow",
+        "cv2": "opencv-python",
+        "sklearn": "scikit-learn",
+        "bs4": "beautifulsoup4",
+        "dateutil": "python-dateutil"
+      },
+      "python_same_name": false,
+      "workspace_packages": []
+    },
+    "quarantine_path": ".github/agent-kit/gates/test-quality/config/quarantine.json"
+  },
+  "protected_paths": [
+    "tests/",
+    "test/",
+    "**/tests/",
+    "**/__tests__/",
+    "**/fixtures/",
+    "**/__fixtures__/",
+    "**/__snapshots__/",
+    "**/snapshots/",
+    "*.snap",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/tox.ini",
+    "**/noxfile.py",
+    "**/jest.config.*",
+    "**/jest.setup.*",
+    "**/vitest.config.*",
+    "**/vitest.setup.*",
+    "**/playwright.config.*",
+    "**/karma.conf.*",
+    "**/.mocharc*",
+    ".github/workflows/",
+    ".github/actions/",
+    ".github/agent-kit/",
+    ".github/agent-tools/",
+    ".github/dependabot.yml",
+    ".github/CODEOWNERS",
+    "**/AGENTS.md",
+    "**/AGENTS.override.md",
+    "**/AGENT.md",
+    "**/CLAUDE.md",
+    "**/CLAUDE.local.md",
+    "**/GEMINI.md",
+    "**/.cursorrules",
+    ".github/copilot-instructions.md",
+    ".github/instructions/",
+    ".github/prompts/",
+    ".github/agents/",
+    "**/.mcp.json",
+    "**/.claude/",
+    "**/.cursor/",
+    "**/.codex/",
+    "**/.gemini/",
+    "**/.vscode/mcp.json",
+    "**/.eslintrc*",
+    "**/eslint.config.*",
+    "**/.prettierrc*",
+    "**/ruff.toml",
+    "**/.ruff.toml",
+    "**/.flake8",
+    "**/.pylintrc",
+    "**/mypy.ini",
+    "**/.mypy.ini",
+    "**/pyrightconfig.json",
+    "**/tsconfig*.json",
+    "**/.coveragerc",
+    "**/.nycrc*",
+    "**/codecov.yml",
+    "**/.codecov.yml",
+    "**/pyproject.toml",
+    "**/setup.cfg",
+    "**/package.json",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*_test.go",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key"
+  ],
+  "security_patch_max_lines": 20,
+  "handoff": {
+    "excerpt_max_lines": 40,
+    "excerpt_max_chars": 4000,
+    "metric_target": 0.8,
+    "metric_min_samples": 20
+  }
+}
