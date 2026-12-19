@@ -1,0 +1,142 @@
+# Checks `conflict-guardrails` (P3.8) on agent PRs:
+#   - any merge in the PR that resolved a conflict keeps every hunk from both sides
+#     and adds no line found in neither parent
+#   - agent-resolved conflicts get a label and a comment showing the resolution
+#     against both sides
+#   - any force-push to the head branch that dropped commits a human added fails the check,
+#     on every run (read from the repository activity API)
+#
+# Template: install at .github/workflows/conflict-guardrails.yml with conflicts/ at
+# .github/agent-kit/conflicts/ on the default branch. Not installed anywhere yet.
+#
+# The check job runs base-branch scripts on the PR's git data and executes nothing
+# from the PR. The label job holds the only write permission and never checks out
+# the PR; it reads only the check job's JSON output.
+name: conflict-guardrails
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled]
+
+# One run per PR at a time; a newer event cancels the older run, so an older result can't
+# finish last and become the check's latest conclusion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: conflict-guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      labels: ${{ steps.scan.outputs.labels }}
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out base-branch scripts and history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the PR head as data
+        # persist-credentials is off, so a private repo needs the read-only token here.
+        # It is passed to git for these fetches only and never stored.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git -c credential.helper= \
+            -c credential.helper='!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f' \
+            fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+
+      - name: No force-push over human commits, ever, on this branch
+        # Runs on every event, not only on synchronize: otherwise any later run (a label, a
+        # reopen) would pass and replace the failing one as the check's latest result.
+        # GitHub's repository activity API lists every force-push to the head branch.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "Head branch is in $HEAD_REPO; its force-pushes can't be read from here." >&2
+            exit 2
+          fi
+          gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/${HEAD_REF}&activity_type=force_push&per_page=100" \
+            --jq '.[] | "\(.before) \(.after)"' > force-pushes.txt
+          echo "Force-pushes to ${HEAD_REF}: $(wc -l < force-pushes.txt)"
+          status=0
+          while read -r before after; do
+            if ! git -c credential.helper= \
+                -c credential.helper='!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f' \
+                fetch -q --no-tags origin "$before" "$after"; then
+              echo "Can't fetch $before; can't judge that force-push." >&2
+              status=2
+              continue
+            fi
+            set +e
+            python3 .github/agent-kit/conflicts/scripts/conflicts.py forcepush --before "$before" --after "$after"
+            code=$?
+            set -e
+            if [ $code -eq 2 ]; then status=2; elif [ $code -eq 1 ] && [ $status -eq 0 ]; then status=1; fi
+          done < force-pushes.txt
+          exit $status
+
+      - name: Both sides survived every conflict resolution
+        id: scan
+        run: |
+          set +e
+          python3 .github/agent-kit/conflicts/scripts/conflicts.py scan \
+            --range "${BASE_SHA}..${HEAD_SHA}" --report-out report.md > scan.json
+          code=$?
+          set -e
+          echo "labels=$(python3 -c 'import json; print(json.dumps(json.load(open("scan.json"))["labels_to_add"]))')" \
+            >> "$GITHUB_OUTPUT"
+          cat report.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $code
+
+      - name: Keep the both-sides view for the label job
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (same pin as gates/)
+        with:
+          name: conflict-report
+          path: report.md
+          if-no-files-found: ignore
+
+  label:
+    needs: check
+    if: always() && needs.check.outputs.labels != '' && needs.check.outputs.labels != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Get the both-sides view
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (same pin as gates/)
+        with:
+          name: conflict-report
+        continue-on-error: true
+
+      - name: Label the PR and post the resolution against both sides
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: ${{ needs.check.outputs.labels }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          for label in $(python3 -c 'import json, os; print(" ".join(json.loads(os.environ["LABELS"])))'); do
+            gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$label"
+          done
+          if [ -s report.md ]; then
+            head -c 60000 report.md > comment.md
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+          fi
